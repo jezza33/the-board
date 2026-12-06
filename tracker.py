@@ -19,7 +19,7 @@ import urllib.request
 
 WOM_API = "https://api.wiseoldman.net/v2"
 USER_AGENT = "osrs-discord-total-level-table/1.0"
-DELAY_BETWEEN_PLAYERS = 4  # seconds; keeps us under WOM's free rate limit
+DELAY_BETWEEN_PLAYERS = 3.5  # seconds between WOM calls; stays under the free rate limit
 TITLE = "🏆 Total Level Leaderboard"
 
 
@@ -49,6 +49,43 @@ def fetch_player(name):
             return None
 
 
+def iso(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(ts))
+
+
+def gained_xp(name, start, end):
+    """Overall XP gained between two unix timestamps (0 if unknown)."""
+    q = urllib.parse.urlencode({"startDate": iso(start), "endDate": iso(end)})
+    url = f"{WOM_API}/players/{urllib.parse.quote(name)}/gained?{q}"
+    try:
+        d = request(url)
+        return d["data"]["skills"]["overall"]["experience"]["gained"] or 0
+    except Exception as e:
+        print(f"  gains unavailable for {name}: {e}")
+        return 0
+
+
+def trend(this_week, last_week):
+    if this_week == 0 and last_week == 0:
+        return "▬"
+    if last_week == 0:
+        return "▲"
+    ratio = this_week / last_week
+    if ratio > 1.1:
+        return "▲"
+    if ratio < 0.9:
+        return "▼"
+    return "▬"
+
+
+def short(n):
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.0f}k"
+    return str(n)
+
+
 def overall(player):
     try:
         o = player["latestSnapshot"]["data"]["skills"]["overall"]
@@ -58,16 +95,21 @@ def overall(player):
 
 
 def build_message(rows):
+    # rows: (name, level, xp, week_xp, prev_week_xp)
     rows.sort(key=lambda r: (r[1], r[2]), reverse=True)
-    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     name_w = max([len(r[0]) for r in rows] + [6])
-    lines = [f"{'#':<3} {'Player':<{name_w}} {'Total':>5} {'XP':>13}"]
-    for i, (name, level, xp) in enumerate(rows, 1):
-        lines.append(f"{i:<3} {name:<{name_w}} {level:>5} {xp:>13,}")
+    lines = [f"{'#':<3} {'Player':<{name_w}} {'Total':>5} {'XP':>13} {'7d XP':>8}"]
+    for i, (name, level, xp, wk, prev) in enumerate(rows, 1):
+        lines.append(
+            f"{i:<3} {name:<{name_w}} {level:>5} {xp:>13,} {'+' + short(wk) if wk else '0':>8} {trend(wk, prev)}"
+        )
     table = "\n".join(lines)
-    leader = f"{medals[1]} **{rows[0][0]}** leads with **{rows[0][1]}** total" if rows else ""
+    leader = f"🥇 **{rows[0][0]}** leads with **{rows[0][1]}** total"
+    top = max(rows, key=lambda r: r[3])
+    grinder = f"\n🔥 Top grinder this week: **{top[0]}** (+{short(top[3])} XP)" if top[3] > 0 else ""
     return (
-        f"## {TITLE}\n{leader}\n```\n{table}\n```\n"
+        f"## {TITLE}\n{leader}{grinder}\n```\n{table}\n```\n"
+        f"-# ▲ more XP than the week before · ▼ less · ▬ about the same\n"
         f"-# Updated <t:{int(time.time())}:R> · refreshes every ~15 min"
     )
 
@@ -82,6 +124,8 @@ def main():
     with open(os.path.join(here, "players.txt"), encoding="utf-8") as f:
         names = [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
+    now = time.time()
+    week = 7 * 24 * 3600
     rows = []
     for i, name in enumerate(names):
         if i:
@@ -91,7 +135,11 @@ def main():
         stats = overall(player) if player else None
         if stats:
             display = player.get("displayName") or name
-            rows.append((display, stats[0], stats[1]))
+            time.sleep(DELAY_BETWEEN_PLAYERS)
+            wk = gained_xp(name, now - week, now)
+            time.sleep(DELAY_BETWEEN_PLAYERS)
+            prev = gained_xp(name, now - 2 * week, now - week)
+            rows.append((display, stats[0], stats[1], wk, prev))
 
     if not rows:
         sys.exit("No player data fetched - not touching the message")
